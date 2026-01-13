@@ -123,18 +123,97 @@ async function getGeoLocation(ip) {
   return '未知位置';
 }
 
+// 域名连通性检查 - 通过HTTP/HTTPS访问域名
+async function checkDomainConnectivity(domain, startTime) {
+  const timeout = 5000; // 5秒超时
+  
+  // 清理域名格式（移除协议前缀和路径）
+  let cleanDomain = domain.trim();
+  // 移除 http:// 或 https:// 前缀
+  cleanDomain = cleanDomain.replace(/^https?:\/\//, '');
+  // 移除路径和查询参数
+  cleanDomain = cleanDomain.split('/')[0].split('?')[0];
+  // 移除端口号（如果有）
+  cleanDomain = cleanDomain.split(':')[0];
+  
+  // 验证域名格式（简单验证）
+  const domainRegex = /^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
+  if (!domainRegex.test(cleanDomain)) {
+    return {
+      success: false,
+      latency: null,
+      message: '域名格式错误',
+    };
+  }
+  
+  // 尝试HTTPS和HTTP访问
+  const protocols = ['https://', 'http://'];
+  
+  for (const protocol of protocols) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => {
+        controller.abort();
+      }, timeout);
+      
+      const testUrl = `${protocol}${cleanDomain}`;
+      
+      const response = await fetch(testUrl, {
+        method: 'HEAD',
+        signal: controller.signal,
+        redirect: 'follow', // 允许重定向
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; EdgeRoutine/1.0)',
+        },
+      });
+      
+      clearTimeout(timeoutId);
+      
+      // 如果收到响应（无论状态码），说明域名可访问
+      if (response.status >= 200 && response.status < 600) {
+        const latency = Date.now() - startTime;
+        return {
+          success: true,
+          latency: latency,
+          message: `连通 (${protocol === 'https://' ? 'HTTPS' : 'HTTP'})`,
+        };
+      }
+    } catch (error) {
+      // 如果是超时或DNS解析失败，继续尝试下一个协议
+      if (error.name === 'AbortError' || 
+          (error.name === 'TypeError' && error.message.includes('fetch'))) {
+        continue;
+      }
+      // 其他错误（如连接被拒绝）可能表示服务器存在，视为连通
+      const latency = Date.now() - startTime;
+      return {
+        success: true,
+        latency: latency,
+        message: '连通',
+      };
+    }
+  }
+  
+  // 所有协议都失败
+  return {
+    success: false,
+    latency: null,
+    message: '域名不可访问',
+  };
+}
+
 // IP连通性测试 - 基于TCP端口检测（边缘环境兼容版）
+// 支持IP地址和域名
 async function pingIp(ip) {
   const startTime = Date.now();
   try {
     // 验证IP格式
     const ipRegex = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/;
-    if (!ipRegex.test(ip)) {
-      return {
-        success: false,
-        latency: null,
-        message: 'IP格式错误',
-      };
+    const isIp = ipRegex.test(ip);
+    
+    // 如果是域名，使用HTTP/HTTPS检查连通性
+    if (!isIp) {
+      return await checkDomainConnectivity(ip, startTime);
     }
     
     // 边缘函数环境说明：
@@ -391,8 +470,8 @@ function generateHtml() {
         </div>
         
         <div class="ping-section">
-            <h2>IP连通性测试</h2>
-            <input type="text" id="ip-input" placeholder="请输入IP地址">
+            <h2>IP/域名连通性测试</h2>
+            <input type="text" id="ip-input" placeholder="请输入IP地址或域名">
             <button id="ping-btn">检测</button>
             <div id="ping-result" class="result" style="display: none;"></div>
         </div>
@@ -412,11 +491,11 @@ function generateHtml() {
             }
         };
         
-        // IP检测按钮事件
+        // IP/域名检测按钮事件
         document.getElementById('ping-btn').addEventListener('click', async function() {
             const ip = document.getElementById('ip-input').value;
             if (!ip) {
-                alert('请输入IP地址');
+                alert('请输入IP地址或域名');
                 return;
             }
             
@@ -438,12 +517,13 @@ function generateHtml() {
                     resultDiv.className = 'result success';
                     resultDiv.innerHTML = 
                         '<span class="status-indicator status-green"></span>' +
-                        'IP ' + ip + ' 连通，延迟: ' + data.latency + 'ms';
+                        ip + ' 连通，延迟: ' + data.latency + 'ms' + 
+                        (data.message && data.message.includes('HTTP') ? ' (' + data.message + ')' : '');
                 } else {
                     resultDiv.className = 'result error';
                     resultDiv.innerHTML = 
                         '<span class="status-indicator status-red"></span>' +
-                        'IP ' + ip + ' 不通';
+                        ip + ' ' + (data.message || '不通');
                 }
             } catch (error) {
                 resultDiv.className = 'result error';
